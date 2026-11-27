@@ -17,4 +17,4 @@ export const db = getFirestore(app);
 
 // The admin account: the only verified email that can record results and approve players.
 // Must match the email in firestore.rules (lowercase).
-export const ADMIN_EMAIL = "fc27@gmail.com";
+export const ADMIN_EMAIL = "fc27tothegame@gmail.com";

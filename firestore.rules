@@ -7,7 +7,7 @@ service cloud.firestore {
     function isAdmin() {
       return signedIn()
         && request.auth.token.email_verified == true
-        && request.auth.token.email == 'fc27@gmail.com';
+        && request.auth.token.email == 'fc27tothegame@gmail.com';
     }
     function validName(d) { return d.name is string && d.name.size() >= 2 && d.name.size() <= 24; }
     function validPhoto(d) { return d.photo is string && d.photo.size() < 60000; }
