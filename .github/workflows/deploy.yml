@@ -20,6 +20,9 @@ jobs:
           node-version: 20
       - run: npm install
       - run: npm run build
+        env:
+          # Absolute address of the site, used by the link preview (WhatsApp etc.)
+          SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

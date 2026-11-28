@@ -28,8 +28,16 @@ Finally, in Firebase: Authentication > Settings > **Authorized domains** > add `
 3. The **Admin** tab appears. Approve yourself and your friends there. Only that verified email can record results or approve players.
 
 ## Install on phones
-- **Android (Chrome):** open the link > menu (⋮) > Install app.
-- **iPhone (Safari):** open the link > Share > Add to Home Screen.
+When someone opens your link, a full-screen "Get the FC27 app" sheet appears after the opening animation (once a week if they tap "Not now"; never once installed).
+- **Android (Chrome):** tap **Install app** on the sheet.
+- **iPhone (Safari):** the sheet shows the steps: Share > Add to Home Screen > Add. (iOS does not allow a one-tap install button. Links opened inside WhatsApp/Instagram should be opened in Safari first.)
+- After installing it opens full screen like a normal app, works offline with the last saved standings, and shows an "Update" toast when you publish a new version.
+
+## Customising
+- **Cover photo:** replace `public/cover.jpg` (landscape, about 1200x700) with your own photo. It is used on the header, login page and install sheet.
+- **Link preview image** (WhatsApp, Telegram, etc.): replace `public/og.jpg` (1200x630). The GitHub Action fills in the full web address automatically.
+- **Icons:** `public/icon-192.png`, `icon-512.png`, `icon-maskable-512.png` (keep the logo inside the centre 80%), `apple-touch-icon.png`.
+- Scores are treated as **matches won** (not goals); the data and Firestore rules are unchanged.
 
 ## Local development
 ```bash

@@ -1,12 +1,13 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail, sendEmailVerification } from "firebase/auth";
 import { collection, doc, setDoc, updateDoc, deleteDoc, addDoc, onSnapshot, query, orderBy, serverTimestamp } from "firebase/firestore";
 import { auth, db, ADMIN_EMAIL } from "./firebase";
+import { useInstallState, isStandalone, isIOS, isIOSSafari, isAndroid, promptInstall, installDismissed, dismissInstall, applyUpdate, checkForUpdate } from "./install";
 
+// "gf / ga" now means matches won / matches lost (we count matches, not goals).
 const rec = () => ({ w: 0, d: 0, l: 0, gf: 0, ga: 0 });
 const addRes = (r, f, a) => { r.gf += f; r.ga += a; if (f > a) r.w++; else if (f < a) r.l++; else r.d++; };
 const pts = (r) => r.w * 3 + r.d;
-const line = (r) => `P${r.w + r.d + r.l} · W${r.w} D${r.d} L${r.l} · ${r.gf}:${r.ga}`;
 
 function compute(players, matches) {
   const P = {}, S = {}, H = {};
@@ -35,14 +36,116 @@ function shrink(file, size = 160) {
   });
 }
 
-function Avatar({ p, small }) {
-  return <div className={"av" + (small ? " sm" : "")}>{p.photo ? <img src={p.photo} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : (p.name || "?").slice(0, 2).toUpperCase()}</div>;
+// ---------- small pieces ----------
+const ICONS = {
+  trophy: "M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4zM7 6H4v1a3 3 0 0 0 3 3M17 6h3v1a3 3 0 0 1-3 3",
+  vs: "M7 4l-4 4 4 4M3 8h13M17 20l4-4-4-4M21 16H8",
+  list: "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01",
+  user: "M20 21a8 8 0 0 0-16 0M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9z",
+  shield: "M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6l8-3zM9 12l2 2 4-4",
+  sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4",
+  moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
+  down: "M12 3v12M7 10l5 5 5-5M5 21h14",
+  share: "M12 15V3M8 7l4-4 4 4M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1",
+  eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  cam: "M4 8h3l2-3h6l2 3h3v11H4V8zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z",
+  more: "M12 5h.01M12 12h.01M12 19h.01",
+  plus: "M12 5v14M5 12h14",
+};
+const Ic = ({ n, s = 22 }) => <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[n]} /></svg>;
+
+function Avatar({ p, size = "md" }) {
+  return <div className={"av " + size}>{p?.photo ? <img src={p.photo} alt="" loading="lazy" /> : (p?.name || "?").slice(0, 2).toUpperCase()}</div>;
 }
 
+function Splash({ onDone }) {
+  const [out, setOut] = useState(false);
+  useEffect(() => {
+    const quick = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const t1 = setTimeout(() => setOut(true), quick ? 300 : 1700);
+    const t2 = setTimeout(onDone, quick ? 500 : 2100);
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+  }, []);
+  return (
+    <div className={"splash" + (out ? " out" : "")} aria-hidden="true">
+      <div className="splash-ball"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="#fff" /><polygon points="50,30 69,44 62,66 38,66 31,44" fill="#10261a" /><g stroke="#10261a" strokeWidth="3" fill="none"><path d="M50 30V8M69 44L90 36M62 66L76 84M38 66L24 84M31 44L10 36" /></g></svg></div>
+      <div className="splash-shadow" />
+      <div className="splash-title">FC27</div>
+      <div className="splash-sub">Leaderboard</div>
+    </div>
+  );
+}
+
+function InstallSheet({ onClose }) {
+  const { deferred } = useInstallState();
+  const [busy, setBusy] = useState(false);
+  const close = () => { dismissInstall(); onClose(); };
+  async function go() { setBusy(true); const r = await promptInstall(); setBusy(false); if (r !== "unavailable") onClose(); }
+  const steps = isIOS
+    ? isIOSSafari
+      ? [["Tap the Share button", <span className="inl"><Ic n="share" s={18} /></span>, "at the bottom of Safari"], ["Scroll down and tap", <b>Add to Home Screen</b>, ""], ["Tap", <b>Add</b>, "in the top corner"]]
+      : [["Open this link in", <b>Safari</b>, "(copy the link, paste it into Safari)"], ["Tap Share, then", <b>Add to Home Screen</b>, ""]]
+    : [["Tap the", <b>⋮ menu</b>, "in your browser"], ["Tap", <b>Install app</b>, "or Add to Home screen"]];
+  return (
+    <div className="sheet" role="dialog" aria-modal="true" aria-label="Install FC27">
+      <div className="sheet-bg" />
+      <button className="sheet-x" onClick={close} aria-label="Close"><Ic n="plus" s={22} /></button>
+      <div className="sheet-body">
+        <img className="sheet-icon" src="./icon-192.png" alt="" width="96" height="96" />
+        <h2>Get the FC27 app</h2>
+        <p className="sheet-lead">Add it to your home screen for one-tap access to the board.</p>
+        <ul className="perks">
+          <li><b>⚡</b> Opens instantly, full screen</li>
+          <li><b>📶</b> Shows the latest standings even offline</li>
+          <li><b>🏆</b> No download, no app store, tiny size</li>
+        </ul>
+        {deferred ? (
+          <button className="big" onClick={go} disabled={busy}><Ic n="down" s={20} /> Install app</button>
+        ) : (
+          <ol className="steps">{steps.map((s, i) => <li key={i}><span className="n">{i + 1}</span><span>{s[0]} {s[1]} {s[2]}</span></li>)}</ol>
+        )}
+        {deferred === null && isAndroid && <div className="sheet-hint">If you don't see an Install option, open this link in Chrome.</div>}
+        <button className="sheet-skip" onClick={close}>Not now</button>
+      </div>
+    </div>
+  );
+}
+
+function usePull(onRefresh) {
+  const [pull, setPull] = useState(0); const [spin, setSpin] = useState(false);
+  const fn = useRef(onRefresh); fn.current = onRefresh;
+  useEffect(() => {
+    let y0 = null, d = 0;
+    const ts = (e) => { y0 = window.scrollY <= 0 && !e.target.closest?.("input,select,textarea,.sheet,.splash") ? e.touches[0].clientY : null; d = 0; };
+    const tm = (e) => {
+      if (y0 == null) return;
+      d = e.touches[0].clientY - y0;
+      if (d > 0) { if (e.cancelable) e.preventDefault(); setPull(Math.min(90, d * 0.5)); } else setPull(0);
+    };
+    const te = async () => {
+      if (y0 == null) return; y0 = null;
+      if (d * 0.5 >= 60) { setSpin(true); setPull(56); await fn.current(); setTimeout(() => { setSpin(false); setPull(0); }, 800); } else setPull(0);
+      d = 0;
+    };
+    document.addEventListener("touchstart", ts, { passive: true });
+    document.addEventListener("touchmove", tm, { passive: false });
+    document.addEventListener("touchend", te);
+    return () => { document.removeEventListener("touchstart", ts); document.removeEventListener("touchmove", tm); document.removeEventListener("touchend", te); };
+  }, []);
+  return { pull, spin };
+}
+
+const useOnline = () => {
+  const [on, setOn] = useState(navigator.onLine);
+  useEffect(() => { const a = () => setOn(true), b = () => setOn(false); addEventListener("online", a); addEventListener("offline", b); return () => { removeEventListener("online", a); removeEventListener("offline", b); }; }, []);
+  return on;
+};
+
+// ---------- login ----------
 function Auth() {
   const [mode, setMode] = useState("login");
   const [f, setF] = useState({ name: "", email: "", password: "" });
-  const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(""); const [busy, setBusy] = useState(false); const [show, setShow] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   async function submit(e) {
     e.preventDefault(); setErr(""); setBusy(true);
@@ -63,29 +166,41 @@ function Auth() {
     try { await sendPasswordResetEmail(auth, f.email.trim()); setErr("Password reset email sent."); } catch (x) { setErr(x.message); }
   }
   return (
-    <form className="card col" onSubmit={submit}>
-      <b>{mode === "login" ? "Sign in" : "Create your player account"}</b>
-      {mode === "signup" && <input placeholder="Your FC27 username (suggestion)" maxLength={24} value={f.name} onChange={set("name")} required />}
-      <input type="email" placeholder="Email" value={f.email} onChange={set("email")} required />
-      <input type="password" placeholder="Password (6+ characters)" minLength={6} value={f.password} onChange={set("password")} required />
-      <button disabled={busy}>{mode === "login" ? "Sign in" : "Sign up"}</button>
-      {err && <div className="err">{err}</div>}
-      <div className="flex">
-        <button type="button" className="g" onClick={() => { setMode(mode === "login" ? "signup" : "login"); setErr(""); }}>{mode === "login" ? "New here? Sign up" : "Have an account? Sign in"}</button>
-        {mode === "login" && <button type="button" className="g" onClick={reset}>Forgot password</button>}
+    <div className="login">
+      <div className="login-top">
+        <img src="./icon-192.png" alt="" width="84" height="84" />
+        <h1>FC27</h1>
+        <p>{mode === "login" ? "Welcome back, champ." : "Join the league."}</p>
       </div>
-      {mode === "signup" && <div className="muted">After you sign up, the admin approves you and you appear on the board.</div>}
-    </form>
+      <form className="glass" onSubmit={submit}>
+        <div className="seg2" role="tablist">
+          <button type="button" className={mode === "login" ? "on" : ""} onClick={() => { setMode("login"); setErr(""); }}>Sign in</button>
+          <button type="button" className={mode === "signup" ? "on" : ""} onClick={() => { setMode("signup"); setErr(""); }}>Sign up</button>
+        </div>
+        {mode === "signup" && <input placeholder="FC27 username" autoComplete="nickname" maxLength={24} value={f.name} onChange={set("name")} required />}
+        <input type="email" placeholder="Email" autoComplete="email" inputMode="email" autoCapitalize="none" value={f.email} onChange={set("email")} required />
+        <div className="pw">
+          <input type={show ? "text" : "password"} placeholder="Password (6+ characters)" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={6} value={f.password} onChange={set("password")} required />
+          <button type="button" className="eye" onClick={() => setShow(!show)} aria-label={show ? "Hide password" : "Show password"}><Ic n="eye" s={20} /></button>
+        </div>
+        <button className="big" disabled={busy}>{busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}</button>
+        {err && <div className="err">{err}</div>}
+        {mode === "login" && <button type="button" className="link" onClick={reset}>Forgot password?</button>}
+        {mode === "signup" && <div className="hint">After you sign up, the admin approves you and you appear on the board.</div>}
+      </form>
+    </div>
   );
 }
 
+// ---------- leaderboard ----------
+const MEDAL = ["#e0a800", "#9aa7a0", "#c07b3c"];
 function Board({ T, players, matches }) {
   const [open, setOpen] = useState(null);
   const [by, setBy] = useState("win");
   if (!players.length) return <div className="card muted">No players on the board yet.</div>;
   const formOf = (id) => {
     const out = [];
-    for (const m of matches) { // matches are newest first
+    for (const m of matches) { // newest first
       if ((m.a !== id && m.b !== id) || !T.P[m.a] || !T.P[m.b]) continue;
       const f = m.a === id ? m.sa : m.sb, g = m.a === id ? m.sb : m.sa;
       out.push(f > g ? "W" : f < g ? "L" : "D");
@@ -106,41 +221,79 @@ function Board({ T, players, matches }) {
         <button className={by === "win" ? "on" : ""} onClick={() => setBy("win")}>Rank by win %</button>
         <button className={by === "pts" ? "on" : ""} onClick={() => setBy("pts")}>Rank by points</button>
       </div>
-      <div className="card tcard"><div className="scroll"><table>
-        <thead><tr><th className="pl">Player</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GF</th><th>GA</th><th>GD</th><th>Win %</th><th>Form</th><th>Pts</th></tr></thead>
+      <div className="card tcard"><table className="lb">
+        <colgroup><col className="c-pos" /><col /><col className="c-n" /><col className="c-n" /><col className="c-n" /><col className="c-n" /><col className="c-wp" /><col className="c-pt" /></colgroup>
+        <thead><tr><th>#</th><th className="pl">Player</th><th>P</th><th>W</th><th>D</th><th>L</th><th>Win%</th><th>Pts</th></tr></thead>
         <tbody>
           {rows.map((r, i) => (
             <Fragment key={r.p.id}>
-              <tr className={i === 0 ? "first" : ""} style={{ cursor: "pointer" }} onClick={() => setOpen(open === r.p.id ? null : r.p.id)}>
-                <td className="pl"><div className="pc"><div className="pos">{i + 1}</div><Avatar p={r.p} small /><div className="nmx">{r.p.name}</div></div></td>
-                <td>{r.P}</td><td>{r.s.w}</td><td>{r.s.d}</td><td>{r.s.l}</td><td>{r.s.gf}</td><td>{r.s.ga}</td>
-                <td>{r.gd > 0 ? "+" : ""}{r.gd}</td>
+              <tr className={"pr" + (open === r.p.id ? " open" : "")} onClick={() => setOpen(open === r.p.id ? null : r.p.id)}>
+                <td><span className="pos" style={i < 3 ? { background: MEDAL[i], color: "#fff" } : null}>{i + 1}</span></td>
+                <td className="pl"><div className="pc"><Avatar p={r.p} size="sm" /><div className="nmx">{r.p.name}</div></div></td>
+                <td>{r.P}</td><td>{r.s.w}</td><td>{r.s.d}</td><td>{r.s.l}</td>
                 <td className={"wp" + (by === "win" ? " hl" : "")}>{Math.round(r.wp * 100)}%</td>
-                <td className="form">{formOf(r.p.id).map((x, k) => <i key={k} className={x}>{x}</i>)}</td>
                 <td className={"k" + (by === "pts" ? " hl" : "")}>{r.pt}</td>
               </tr>
               {open === r.p.id && (
-                <tr key={r.p.id + "x"}><td colSpan={11} style={{ textAlign: "left", padding: "4px 10px 10px 36px" }}>
-                  {!Object.keys(T.H[r.p.id]).length && <div className="muted">No matches played yet.</div>}
-                  {Object.entries(T.H[r.p.id]).map(([k, h]) => <div className="vs" key={k}><span>vs {T.P[k].name}</span><span>{line(h)}</span></div>)}
+                <tr className="more"><td colSpan={8}>
+                  <div className="det">
+                    <div className="formline"><span>Form</span><span className="form">{formOf(r.p.id).length ? formOf(r.p.id).map((x, k) => <i key={k} className={x}>{x}</i>) : "–"}</span></div>
+                    <div className="formline"><span>Matches won : lost</span><b>{r.s.gf} : {r.s.ga} ({r.gd > 0 ? "+" : ""}{r.gd})</b></div>
+                    {!Object.keys(T.H[r.p.id]).length && <div className="muted">No matches played yet.</div>}
+                    {Object.entries(T.H[r.p.id]).map(([k, h]) => (
+                      <div className="vs" key={k}><span className="vn"><Avatar p={T.P[k]} size="xs" />{T.P[k].name}</span><span>W{h.w} D{h.d} L{h.l} · {h.gf}:{h.ga}</span></div>
+                    ))}
+                  </div>
                 </td></tr>
               )}
             </Fragment>
           ))}
         </tbody>
-      </table></div>
-      <div className="foot">P played · W won · D drawn · L lost · GF/GA goals for/against · GD goal difference · Form: last 5, oldest to newest. Win % = wins ÷ played.</div></div>
+      </table>
+      <div className="foot">P played · W won · D drawn · L lost. Win % = wins ÷ played. Tap a player for form and record against each opponent. Scores count matches won.</div></div>
     </>
   );
 }
 
-function MatchRow({ m, T }) {
+// ---------- fixtures ----------
+const dayKey = (d) => d.toDateString();
+function dayLabel(d) {
+  const t = new Date(), y = new Date(Date.now() - 864e5);
+  if (dayKey(d) === dayKey(t)) return "Today";
+  if (dayKey(d) === dayKey(y)) return "Yesterday";
+  return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: d.getFullYear() === t.getFullYear() ? undefined : "numeric" });
+}
+function Fixture({ m, T, flip }) {
+  const A = T.P[flip ? m.b : m.a], B = T.P[flip ? m.a : m.b], sa = flip ? m.sb : m.sa, sb = flip ? m.sa : m.sb;
+  const d = m.ts?.toDate?.();
   return (
-    <div className="mt">
-      <div className="t">{T.P[m.a].name} vs {T.P[m.b].name}</div>
-      <div className="s">{m.sa} : {m.sb}</div>
+    <div className="fx">
+      <div className={"fs l" + (sa > sb ? " win" : sa < sb ? " lose" : "")}><span className="fn">{A.name}</span><Avatar p={A} /></div>
+      <div className="fscore"><div className="sc2"><b className={sa > sb ? "w" : ""}>{sa}</b><i>-</i><b className={sb > sa ? "w" : ""}>{sb}</b></div><small>FT{d ? " · " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}</small></div>
+      <div className={"fs r" + (sb > sa ? " win" : sb < sa ? " lose" : "")}><Avatar p={B} /><span className="fn">{B.name}</span></div>
     </div>
   );
+}
+function FixtureList({ list, T, flipFor }) {
+  const groups = [];
+  list.forEach((m) => {
+    const d = m.ts?.toDate?.() || new Date();
+    const k = dayKey(d);
+    if (!groups.length || groups[groups.length - 1].k !== k) groups.push({ k, d, items: [] });
+    groups[groups.length - 1].items.push(m);
+  });
+  return groups.map((g) => (
+    <div className="card fxcard" key={g.k}>
+      <div className="fxhead">{dayLabel(g.d)}</div>
+      {g.items.map((m) => <Fixture key={m.id} m={m} T={T} flip={flipFor ? m.a !== flipFor : false} />)}
+    </div>
+  ));
+}
+
+function Matches({ T, matches }) {
+  const L = matches.filter((m) => T.P[m.a] && T.P[m.b]).slice(0, 60);
+  if (!L.length) return <div className="card muted">No matches yet.</div>;
+  return <FixtureList list={L} T={T} />;
 }
 
 function H2H({ T, players, matches }) {
@@ -149,36 +302,29 @@ function H2H({ T, players, matches }) {
   if (players.length < 2) return <div className="card muted">Need at least two players to compare.</div>;
   const h = T.H[A]?.[B];
   const list = matches.filter((m) => (m.a === A && m.b === B) || (m.a === B && m.b === A));
+  const tot = h ? h.w + h.d + h.l : 0;
   return (
-    <div className="card">
-      <b>Head to head</b>
-      <div className="flex" style={{ margin: "8px 0" }}>
-        <select value={A} onChange={(e) => setA(e.target.value)}>{players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-        <span className="muted">vs</span>
-        <select value={B} onChange={(e) => setB(e.target.value)}>{players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+    <>
+      <div className="card">
+        <div className="h2h-top">
+          <div className="hp"><Avatar p={T.P[A]} size="lg" /><select value={A} onChange={(e) => setA(e.target.value)}>{players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></div>
+          <div className="vsb">VS</div>
+          <div className="hp"><Avatar p={T.P[B]} size="lg" /><select value={B} onChange={(e) => setB(e.target.value)}>{players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></div>
+        </div>
+        {A === B ? <div className="muted c">Pick two different players.</div> : !h ? <div className="muted c">They haven't played each other yet.</div> : (
+          <>
+            <div className="h2h-nums"><div><b>{h.w}</b><small>wins</small></div><div><b>{h.d}</b><small>draws</small></div><div><b>{h.l}</b><small>wins</small></div></div>
+            <div className="bar2"><i style={{ width: (h.w / tot) * 100 + "%" }} className="a" /><i style={{ width: (h.d / tot) * 100 + "%" }} className="d" /><i style={{ width: (h.l / tot) * 100 + "%" }} className="b" /></div>
+            <div className="muted c" style={{ marginTop: 8 }}>Matches won {h.gf} : {h.ga}</div>
+          </>
+        )}
       </div>
-      {A === B ? <div className="muted">Pick two different players.</div> : !h ? <div className="muted">They haven't played each other yet.</div> : (
-        <>
-          <div style={{ marginBottom: 6 }}>{T.P[A].name} {h.w} wins · {h.d} draws · {T.P[B].name} {h.l} wins · goals {h.gf}:{h.ga}</div>
-          {list.map((m) => m.a === A
-            ? <div className="mt" key={m.id}><div className="t">{T.P[A].name} vs {T.P[B].name}</div><div className="s">{m.sa} : {m.sb}</div></div>
-            : <div className="mt" key={m.id}><div className="t">{T.P[A].name} vs {T.P[B].name}</div><div className="s">{m.sb} : {m.sa}</div></div>)}
-        </>
-      )}
-    </div>
+      {h && A !== B && <FixtureList list={list} T={T} flipFor={A} />}
+    </>
   );
 }
 
-function Matches({ T, matches }) {
-  const L = matches.filter((m) => T.P[m.a] && T.P[m.b]).slice(0, 40);
-  return (
-    <div className="card"><b>Recent matches</b>
-      {!L.length && <div className="muted">No matches yet.</div>}
-      {L.map((m) => <MatchRow key={m.id} m={m} T={T} />)}
-    </div>
-  );
-}
-
+// ---------- profile ----------
 function Me({ user, profile, onRefresh }) {
   const [name, setName] = useState(profile?.name || ""); const [msg, setMsg] = useState("");
   useEffect(() => { if (profile) setName(profile.name); }, [profile?.name]);
@@ -194,10 +340,16 @@ function Me({ user, profile, onRefresh }) {
   }
   return (
     <div className="card col">
-      <b>My profile</b>
-      <div className="muted">{user.email}</div>
+      {profile && (
+        <div className="me-top">
+          <label className="me-av"><Avatar p={profile} size="xl" /><span className="camb"><Ic n="cam" s={16} /></span><input type="file" accept="image/*" hidden onChange={photo} /></label>
+          <div><b className="me-name">{profile.name}</b><div className="muted">{user.email}</div>
+            <span className={"chip " + (profile.approved ? "ok" : "wait")}>{profile.approved ? "On the leaderboard" : "Waiting for approval"}</span></div>
+        </div>
+      )}
+      {!profile && <div className="muted">{user.email}</div>}
       {!user.emailVerified && (
-        <div className="col">
+        <div className="col notice">
           <div className="muted">Verify your email: we sent you a link. Tap it, then press the button below.</div>
           <div className="flex">
             <button onClick={onRefresh}>I've verified</button>
@@ -209,9 +361,9 @@ function Me({ user, profile, onRefresh }) {
         <input value={name} maxLength={24} placeholder="Choose a username" onChange={(e) => setName(e.target.value)} />
         <button onClick={create}>Create profile</button>
       </> : <>
-        <div className="flex"><Avatar p={profile} /><label className="muted">Change photo <input type="file" accept="image/*" onChange={photo} /></label></div>
-        <div className="flex"><input value={name} maxLength={24} onChange={(e) => setName(e.target.value)} /><button onClick={save}>Update name</button></div>
-        <div className="muted">{profile.approved ? "You're on the leaderboard. Only the admin can record results." : "Waiting for the admin to approve you."}</div>
+        <label className="lbl">Username</label>
+        <div className="flex nw"><input value={name} maxLength={24} onChange={(e) => setName(e.target.value)} /><button onClick={save}>Update</button></div>
+        <div className="muted">{profile.approved ? "Only the admin can record results." : "The admin will approve you soon."}</div>
       </>}
       {msg && <div className="muted">{msg}</div>}
       <button className="g" onClick={() => signOut(auth)}>Sign out</button>
@@ -219,6 +371,7 @@ function Me({ user, profile, onRefresh }) {
   );
 }
 
+// ---------- admin ----------
 function Admin({ user, profiles, players, T }) {
   const pending = profiles.filter((p) => !p.approved);
   const [a, setA] = useState(""); const [b, setB] = useState("");
@@ -240,22 +393,23 @@ function Admin({ user, profiles, players, T }) {
   return (
     <>
       <div className="card"><b>Waiting for approval</b>
-        {!pending.length && <div className="muted">No one waiting.</div>}
+        {!pending.length && <div className="muted" style={{ marginTop: 6 }}>No one waiting.</div>}
         {pending.map((p) => (
-          <div className="row" key={p.id}><div className="nm"><b>{p.name}</b></div>
+          <div className="row" key={p.id}><Avatar p={p} /><div className="nm"><b>{p.name}</b></div>
             <button onClick={() => updateDoc(doc(db, "profiles", p.id), { approved: true })}>Approve</button>
             <button className="g" onClick={() => confirm(`Remove ${p.name}?`) && deleteDoc(doc(db, "profiles", p.id))}>Reject</button></div>
         ))}
       </div>
       <div className="card"><b>Record a match</b>
-        {players.length < 2 ? <div className="muted">Approve at least two players first.</div> : (
-          <div className="flex" style={{ marginTop: 8 }}>
-            <select value={A} onChange={(e) => setA(e.target.value)}>{players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-            <input className="sc" type="number" min="0" max="99" value={sa} onChange={(e) => setSa(e.target.value)} placeholder="0" />
-            <span className="muted">:</span>
-            <input className="sc" type="number" min="0" max="99" value={sb} onChange={(e) => setSb(e.target.value)} placeholder="0" />
-            <select value={B} onChange={(e) => setB(e.target.value)}>{players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-            <button onClick={record}>Save</button>
+        {players.length < 2 ? <div className="muted" style={{ marginTop: 6 }}>Approve at least two players first.</div> : (
+          <div className="col" style={{ marginTop: 10 }}>
+            <div className="pick"><Avatar p={T.P[A]} /><select value={A} onChange={(e) => setA(e.target.value)}>{players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+              <input className="sc" type="number" inputMode="numeric" min="0" max="99" value={sa} onChange={(e) => setSa(e.target.value)} placeholder="0" aria-label="Matches won by first player" /></div>
+            <div className="vsb sm">VS</div>
+            <div className="pick"><Avatar p={T.P[B]} /><select value={B} onChange={(e) => setB(e.target.value)}>{players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+              <input className="sc" type="number" inputMode="numeric" min="0" max="99" value={sb} onChange={(e) => setSb(e.target.value)} placeholder="0" aria-label="Matches won by second player" /></div>
+            <div className="muted">Scores are matches won by each player.</div>
+            <button className="big" onClick={record}>Save result</button>
           </div>
         )}
         {msg && <div className="muted" style={{ marginTop: 6 }}>{msg}</div>}
@@ -263,7 +417,7 @@ function Admin({ user, profiles, players, T }) {
       <div className="card"><b>Players</b>
         {players.map((p) => (
           <div className="row" key={p.id}><Avatar p={p} /><div className="nm"><b>{p.name}</b></div>
-            <label className="muted">Photo <input type="file" accept="image/*" style={{ width: 90 }} onChange={(e) => setPhoto(p, e)} /></label>
+            <label className="btn g">Photo<input type="file" accept="image/*" hidden onChange={(e) => setPhoto(p, e)} /></label>
             <button className="g" onClick={() => confirm(`Remove ${p.name} from the board?`) && updateDoc(doc(db, "profiles", p.id), { approved: false })}>Remove</button></div>
         ))}
       </div>
@@ -271,19 +425,25 @@ function Admin({ user, profiles, players, T }) {
   );
 }
 
+// ---------- app ----------
 export default function App() {
   const [user, setUser] = useState(undefined);
   const [, setTick] = useState(0);
-  const [theme, setTheme] = useState(() => localStorage.getItem("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+  const [theme, setTheme] = useState(() => { try { const t = localStorage.getItem("theme"); if (t) return t; } catch {} return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; });
   const [profiles, setProfiles] = useState([]);
   const [matches, setMatches] = useState([]);
   const [tab, setTab] = useState("board");
   const [loadErr, setLoadErr] = useState("");
+  const [rk, setRk] = useState(0);
+  const [splash, setSplash] = useState(() => { try { return !sessionStorage.getItem("fc27-splash"); } catch { return true; } });
+  const [sheet, setSheet] = useState(false);
+  const online = useOnline();
+  const inst = useInstallState();
 
   useEffect(() => onAuthStateChanged(auth, (u) => setUser(u || null)), []);
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem("theme", theme);
+    try { localStorage.setItem("theme", theme); } catch {}
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#0e1511" : "#0f9d58");
   }, [theme]);
   const isAdmin = !!user && user.emailVerified && (user.email || "").toLowerCase() === ADMIN_EMAIL.toLowerCase();
@@ -295,34 +455,65 @@ export default function App() {
   }
 
   useEffect(() => {
-    const e = () => setLoadErr("Could not load data. Check your Firebase setup.");
-    const u1 = onSnapshot(collection(db, "profiles"), (s) => setProfiles(s.docs.map((d) => ({ id: d.id, ...d.data() }))), e);
+    const e = () => setLoadErr("Could not load data. Check your connection.");
+    const u1 = onSnapshot(collection(db, "profiles"), (s) => { setLoadErr(""); setProfiles(s.docs.map((d) => ({ id: d.id, ...d.data() }))); }, e);
     const u2 = onSnapshot(query(collection(db, "matches"), orderBy("ts", "desc")), (s) => setMatches(s.docs.map((d) => ({ id: d.id, ...d.data() }))), e);
     return () => { u1(); u2(); };
-  }, []);
+  }, [rk]);
+  const { pull, spin } = usePull(async () => { setRk((k) => k + 1); checkForUpdate(); try { await refresh(); } catch {} });
+
+  // Show the install sheet once the opening animation is over, unless already installed or recently dismissed.
+  function splashDone() {
+    try { sessionStorage.setItem("fc27-splash", "1"); } catch {}
+    setSplash(false);
+    if (!isStandalone() && !installDismissed()) setTimeout(() => setSheet(true), 350);
+  }
+  useEffect(() => { if (!splash && !isStandalone() && !installDismissed()) setSheet(true); }, []); // eslint-disable-line
+  useEffect(() => { if (inst.installed) setSheet(false); }, [inst.installed]);
 
   const players = useMemo(() => profiles.filter((p) => p.approved), [profiles]);
   const T = useMemo(() => compute(players, matches), [players, matches]);
   const mine = user ? profiles.find((p) => p.id === user.uid) : null;
 
-  const tabs = [["board", "Leaderboard"], ["h2h", "Head to head"], ["matches", "Matches"], ["me", user ? "My profile" : "Sign in"]];
-  if (isAdmin) tabs.push(["admin", "Admin"]);
+  const tabs = [["board", "Board", "trophy"], ["h2h", "Versus", "vs"], ["matches", "Matches", "list"], ["me", user ? "Profile" : "Sign in", "user"]];
+  if (isAdmin) tabs.push(["admin", "Admin", "shield"]);
+  const canInstall = !isStandalone() && !inst.installed && (!!inst.deferred || isIOS || isAndroid);
+  const loginScreen = tab === "me" && !user;
 
-  if (user === undefined) return <main><div className="muted">Loading…</div></main>;
   return (
-    <main>
-      <div className="flex" style={{ justifyContent: "space-between", flexWrap: "nowrap" }}>
-        <h1>⚽ FC27 Leaderboard {isAdmin && <span className="tag">Admin</span>}</h1>
-        <button className="g" aria-label="Toggle light or dark theme" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "☀️ Light" : "🌙 Dark"}</button>
-      </div>
-      <div className="sub">Results are entered by the admin only and are final once recorded. Rank by win % or points. Win = 3 pts, draw = 1 pt. Tap a player for their record against each opponent.</div>
-      <div className="tabs">{tabs.map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}</div>
-      {loadErr && <div className="err card">{loadErr}</div>}
-      {tab === "board" && <Board T={T} players={players} matches={matches} />}
-      {tab === "h2h" && <H2H T={T} players={players} matches={matches} />}
-      {tab === "matches" && <Matches T={T} matches={matches} />}
-      {tab === "me" && (user ? <Me user={user} profile={mine} onRefresh={refresh} /> : <Auth />)}
-      {tab === "admin" && isAdmin && <Admin user={user} profiles={profiles} players={players} T={T} />}
-    </main>
+    <>
+    {splash && <Splash onDone={splashDone} />}
+    {user === undefined ? <div className="boot" /> :
+    <div className={"app" + (loginScreen ? " is-login" : "")}>
+      <div className="ptr" style={{ transform: `translate(-50%, ${pull - 44}px)`, opacity: Math.min(1, pull / 50) }}><div className={"spin" + (spin ? " go" : "")} style={spin ? null : { transform: `rotate(${pull * 4}deg)` }} /></div>
+      {!online && <div className="offline">You're offline · showing the last saved results</div>}
+      {!loginScreen && (
+        <header className="hero">
+          <div className="hero-in">
+            <div><h1>FC27 {isAdmin && <span className="tag">Admin</span>}</h1><div className="hsub">Leaderboard · {players.length} players</div></div>
+            <div className="hbtns">
+              {canInstall && <button className="ib" aria-label="Install app" onClick={() => setSheet(true)}><Ic n="down" /></button>}
+              <button className="ib" aria-label="Toggle light or dark theme" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}><Ic n={theme === "dark" ? "sun" : "moon"} /></button>
+            </div>
+          </div>
+        </header>
+      )}
+      <main>
+        {loadErr && !loginScreen && <div className="err card">{loadErr}</div>}
+        {tab === "board" && <Board T={T} players={players} matches={matches} />}
+        {tab === "h2h" && <H2H T={T} players={players} matches={matches} />}
+        {tab === "matches" && <Matches T={T} matches={matches} />}
+        {tab === "me" && (user ? <Me user={user} profile={mine} onRefresh={refresh} /> : <Auth />)}
+        {tab === "admin" && isAdmin && <Admin user={user} profiles={profiles} players={players} T={T} />}
+      </main>
+      <nav className="bar" aria-label="Main">
+        {tabs.map(([k, l, ic]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => { setTab(k); window.scrollTo({ top: 0 }); }} aria-current={tab === k ? "page" : undefined}><Ic n={ic} /><span>{l}</span></button>)}
+      </nav>
+      {inst.update && (
+        <div className="toast"><span>New version available</span><button onClick={applyUpdate}>Update</button></div>
+      )}
+      {sheet && !splash && <InstallSheet onClose={() => setSheet(false)} />}
+    </div>}
+    </>
   );
 }

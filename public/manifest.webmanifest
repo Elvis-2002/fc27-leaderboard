@@ -1,13 +1,18 @@
 {
+  "id": "./",
   "name": "FC27 Leaderboard",
   "short_name": "FC27",
+  "description": "FC27 ranks, match results and head-to-head records.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#0e1511",
+  "orientation": "portrait",
+  "background_color": "#04301c",
   "theme_color": "#0f9d58",
+  "categories": ["sports", "games"],
   "icons": [
-    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }
