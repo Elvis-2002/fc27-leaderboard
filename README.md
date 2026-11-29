@@ -37,7 +37,7 @@ When someone opens your link, a full-screen "Get the FC27 app" sheet appears aft
 - **Cover photo:** replace `public/cover.jpg` (landscape, about 1200x700) with your own photo. It is used on the header, login page and install sheet.
 - **Link preview image** (WhatsApp, Telegram, etc.): replace `public/og.jpg` (1200x630). The GitHub Action fills in the full web address automatically.
 - **Icons:** `public/icon-192.png`, `icon-512.png`, `icon-maskable-512.png` (keep the logo inside the centre 80%), `apple-touch-icon.png`.
-- Scores are treated as **matches won** (not goals); the data and Firestore rules are unchanged.
+- Scores are goals; the data and Firestore rules are unchanged.
 
 ## Local development
 ```bash

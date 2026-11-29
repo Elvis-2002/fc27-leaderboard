@@ -1,10 +1,10 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail, sendEmailVerification } from "firebase/auth";
+import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail, sendEmailVerification, EmailAuthProvider, reauthenticateWithCredential, verifyBeforeUpdateEmail } from "firebase/auth";
 import { collection, doc, setDoc, updateDoc, deleteDoc, addDoc, onSnapshot, query, orderBy, serverTimestamp } from "firebase/firestore";
 import { auth, db, ADMIN_EMAIL } from "./firebase";
 import { useInstallState, isStandalone, isIOS, isIOSSafari, isAndroid, promptInstall, installDismissed, dismissInstall, applyUpdate, checkForUpdate } from "./install";
 
-// "gf / ga" now means matches won / matches lost (we count matches, not goals).
+// gf / ga = goals for / goals against.
 const rec = () => ({ w: 0, d: 0, l: 0, gf: 0, ga: 0 });
 const addRes = (r, f, a) => { r.gf += f; r.ga += a; if (f > a) r.w++; else if (f < a) r.l++; else r.d++; };
 const pts = (r) => r.w * 3 + r.d;
@@ -51,7 +51,10 @@ const ICONS = {
   cam: "M4 8h3l2-3h6l2 3h3v11H4V8zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z",
   more: "M12 5h.01M12 12h.01M12 19h.01",
   plus: "M12 5v14M5 12h14",
+  mail: "M3 6h18v12H3zM3 7l9 6 9-6",
 };
+const Crown = () => <svg className="crown" width="15" height="12" viewBox="0 0 24 18" aria-label="Leader"><path d="M2 5l5 4 5-7 5 7 5-4-2 12H4L2 5z" fill="#f2b705" stroke="#b98300" strokeWidth="1.2" strokeLinejoin="round" /><circle cx="12" cy="2.4" r="1.6" fill="#f2b705" /></svg>;
+const Credit = ({ light }) => <footer className={"credit" + (light ? " light" : "")}>Designed by <b>Elvis</b></footer>;
 const Ic = ({ n, s = 22 }) => <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[n]} /></svg>;
 
 function Avatar({ p, size = "md" }) {
@@ -188,15 +191,14 @@ function Auth() {
         {mode === "login" && <button type="button" className="link" onClick={reset}>Forgot password?</button>}
         {mode === "signup" && <div className="hint">After you sign up, the admin approves you and you appear on the board.</div>}
       </form>
+      <Credit light />
     </div>
   );
 }
 
 // ---------- leaderboard ----------
-const MEDAL = ["#e0a800", "#9aa7a0", "#c07b3c"];
 function Board({ T, players, matches }) {
   const [open, setOpen] = useState(null);
-  const [by, setBy] = useState("win");
   if (!players.length) return <div className="card muted">No players on the board yet.</div>;
   const formOf = (id) => {
     const out = [];
@@ -212,36 +214,32 @@ function Board({ T, players, matches }) {
     const s = T.S[p.id], P = s.w + s.d + s.l;
     return { p, s, P, wp: P ? s.w / P : 0, pt: pts(s), gd: s.gf - s.ga };
   });
-  rows.sort(by === "win"
-    ? (a, b) => b.wp - a.wp || b.pt - a.pt || b.gd - a.gd || b.s.gf - a.s.gf || a.p.name.localeCompare(b.p.name)
-    : (a, b) => b.pt - a.pt || b.gd - a.gd || b.s.gf - a.s.gf || b.wp - a.wp || a.p.name.localeCompare(b.p.name));
+  rows.sort((a, b) => b.pt - a.pt || b.gd - a.gd || b.s.gf - a.s.gf || b.wp - a.wp || a.p.name.localeCompare(b.p.name));
+  const n = rows.length, relFrom = Math.max(3, n - 3); // top 3 = qualification, last 3 = relegation (never overlapping)
   return (
     <>
-      <div className="seg">
-        <button className={by === "win" ? "on" : ""} onClick={() => setBy("win")}>Rank by win %</button>
-        <button className={by === "pts" ? "on" : ""} onClick={() => setBy("pts")}>Rank by points</button>
-      </div>
       <div className="card tcard"><table className="lb">
-        <colgroup><col className="c-pos" /><col /><col className="c-n" /><col className="c-n" /><col className="c-n" /><col className="c-n" /><col className="c-wp" /><col className="c-pt" /></colgroup>
-        <thead><tr><th>#</th><th className="pl">Player</th><th>P</th><th>W</th><th>D</th><th>L</th><th>Win%</th><th>Pts</th></tr></thead>
+        <colgroup><col className="c-pos" /><col /><col className="c-n" /><col className="c-n" /><col className="c-n" /><col className="c-n" /><col className="c-gd" /><col className="c-wp" /><col className="c-pt" /></colgroup>
+        <thead><tr><th>#</th><th className="pl">Player</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GD</th><th>Win%</th><th>Pts</th></tr></thead>
         <tbody>
           {rows.map((r, i) => (
             <Fragment key={r.p.id}>
-              <tr className={"pr" + (open === r.p.id ? " open" : "")} onClick={() => setOpen(open === r.p.id ? null : r.p.id)}>
-                <td><span className="pos" style={i < 3 ? { background: MEDAL[i], color: "#fff" } : null}>{i + 1}</span></td>
-                <td className="pl"><div className="pc"><Avatar p={r.p} size="sm" /><div className="nmx">{r.p.name}</div></div></td>
+              <tr className={"pr" + (i < 3 ? " top" : i >= relFrom ? " rel" : "") + (i === 0 ? " first" : "") + (open === r.p.id ? " open" : "")} onClick={() => setOpen(open === r.p.id ? null : r.p.id)}>
+                <td><span className="pos">{i + 1}</span></td>
+                <td className="pl"><div className="pc"><div className="avw">{i === 0 && <Crown />}<Avatar p={r.p} size="sm" /></div><div className="nmx">{r.p.name}</div></div></td>
                 <td>{r.P}</td><td>{r.s.w}</td><td>{r.s.d}</td><td>{r.s.l}</td>
-                <td className={"wp" + (by === "win" ? " hl" : "")}>{Math.round(r.wp * 100)}%</td>
-                <td className={"k" + (by === "pts" ? " hl" : "")}>{r.pt}</td>
+                <td className={"gd" + (r.gd > 0 ? " up" : r.gd < 0 ? " dn" : "")}>{r.gd > 0 ? "+" : ""}{r.gd}</td>
+                <td className="wp">{Math.round(r.wp * 100)}%</td>
+                <td className="k hl">{r.pt}</td>
               </tr>
               {open === r.p.id && (
-                <tr className="more"><td colSpan={8}>
+                <tr className="more"><td colSpan={9}>
                   <div className="det">
                     <div className="formline"><span>Form</span><span className="form">{formOf(r.p.id).length ? formOf(r.p.id).map((x, k) => <i key={k} className={x}>{x}</i>) : "–"}</span></div>
-                    <div className="formline"><span>Matches won : lost</span><b>{r.s.gf} : {r.s.ga} ({r.gd > 0 ? "+" : ""}{r.gd})</b></div>
+                    <div className="formline"><span>Goals for : against</span><b>{r.s.gf} : {r.s.ga} ({r.gd > 0 ? "+" : ""}{r.gd})</b></div>
                     {!Object.keys(T.H[r.p.id]).length && <div className="muted">No matches played yet.</div>}
                     {Object.entries(T.H[r.p.id]).map(([k, h]) => (
-                      <div className="vs" key={k}><span className="vn"><Avatar p={T.P[k]} size="xs" />{T.P[k].name}</span><span>W{h.w} D{h.d} L{h.l} · {h.gf}:{h.ga}</span></div>
+                      <div className="vs" key={k}><span className="vn"><Avatar p={T.P[k]} size="xs" />{T.P[k].name}</span><span>W{h.w} D{h.d} L{h.l} · GD {h.gf - h.ga > 0 ? "+" : ""}{h.gf - h.ga}</span></div>
                     ))}
                   </div>
                 </td></tr>
@@ -250,7 +248,8 @@ function Board({ T, players, matches }) {
           ))}
         </tbody>
       </table>
-      <div className="foot">P played · W won · D drawn · L lost. Win % = wins ÷ played. Tap a player for form and record against each opponent. Scores count matches won.</div></div>
+      <div className="legend"><span><i className="lg top" />Top 3</span><span><i className="lg rel" />Bottom 3</span></div>
+      <div className="foot">Ranked by points (win = 3, draw = 1). P played · W won · D drawn · L lost · GD goal difference. Win % = wins ÷ played. Tap a player for form and record against each opponent. Scores are goals.</div></div>
     </>
   );
 }
@@ -325,6 +324,37 @@ function H2H({ T, players, matches }) {
 }
 
 // ---------- profile ----------
+function ChangeEmail({ user }) {
+  const [open, setOpen] = useState(false);
+  const [email, setEmail] = useState(""); const [pw, setPw] = useState("");
+  const [msg, setMsg] = useState(""); const [ok, setOk] = useState(false); const [busy, setBusy] = useState(false);
+  async function go(e) {
+    e.preventDefault(); setMsg(""); setOk(false); setBusy(true);
+    try {
+      const next = email.trim();
+      if (next.toLowerCase() === (user.email || "").toLowerCase()) throw new Error("That is already your email.");
+      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, pw)); // confirms it's really you
+      await verifyBeforeUpdateEmail(user, next);
+      setOk(true); setMsg(`We sent a confirmation link to ${next}. Open it to finish the change, then sign in again with the new email.`); setPw("");
+    } catch (x) {
+      const c = x.code || "";
+      setMsg(c.includes("wrong-password") || c.includes("invalid-credential") ? "Wrong current password." : c.includes("email-already") ? "That email is already used by another account." : c.includes("invalid-email") ? "That email doesn't look right." : c.includes("too-many") ? "Too many tries. Wait a minute and try again." : x.message.replace("Firebase: ", ""));
+    }
+    setBusy(false);
+  }
+  if (!open) return <button type="button" className="g" onClick={() => setOpen(true)}><Ic n="mail" s={18} /> Change email</button>;
+  return (
+    <form className="col notice" onSubmit={go}>
+      <b>Change email</b>
+      <div className="muted">Now: {user.email}</div>
+      <input type="email" placeholder="New email" autoComplete="email" inputMode="email" autoCapitalize="none" value={email} onChange={(e) => setEmail(e.target.value)} required />
+      <input type="password" placeholder="Current password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} required />
+      <div className="flex nw"><button disabled={busy}>{busy ? "Please wait…" : "Send link"}</button><button type="button" className="g" onClick={() => { setOpen(false); setMsg(""); }}>Cancel</button></div>
+      {msg && <div className={ok ? "muted" : "err"}>{msg}</div>}
+    </form>
+  );
+}
+
 function Me({ user, profile, onRefresh }) {
   const [name, setName] = useState(profile?.name || ""); const [msg, setMsg] = useState("");
   useEffect(() => { if (profile) setName(profile.name); }, [profile?.name]);
@@ -365,6 +395,7 @@ function Me({ user, profile, onRefresh }) {
         <div className="flex nw"><input value={name} maxLength={24} onChange={(e) => setName(e.target.value)} /><button onClick={save}>Update</button></div>
         <div className="muted">{profile.approved ? "Only the admin can record results." : "The admin will approve you soon."}</div>
       </>}
+      <ChangeEmail user={user} />
       {msg && <div className="muted">{msg}</div>}
       <button className="g" onClick={() => signOut(auth)}>Sign out</button>
     </div>
@@ -404,11 +435,11 @@ function Admin({ user, profiles, players, T }) {
         {players.length < 2 ? <div className="muted" style={{ marginTop: 6 }}>Approve at least two players first.</div> : (
           <div className="col" style={{ marginTop: 10 }}>
             <div className="pick"><Avatar p={T.P[A]} /><select value={A} onChange={(e) => setA(e.target.value)}>{players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-              <input className="sc" type="number" inputMode="numeric" min="0" max="99" value={sa} onChange={(e) => setSa(e.target.value)} placeholder="0" aria-label="Matches won by first player" /></div>
+              <input className="sc" type="number" inputMode="numeric" min="0" max="99" value={sa} onChange={(e) => setSa(e.target.value)} placeholder="0" aria-label="Goals scored by first player" /></div>
             <div className="vsb sm">VS</div>
             <div className="pick"><Avatar p={T.P[B]} /><select value={B} onChange={(e) => setB(e.target.value)}>{players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-              <input className="sc" type="number" inputMode="numeric" min="0" max="99" value={sb} onChange={(e) => setSb(e.target.value)} placeholder="0" aria-label="Matches won by second player" /></div>
-            <div className="muted">Scores are matches won by each player.</div>
+              <input className="sc" type="number" inputMode="numeric" min="0" max="99" value={sb} onChange={(e) => setSb(e.target.value)} placeholder="0" aria-label="Goals scored by second player" /></div>
+            <div className="muted">Scores are goals scored by each player.</div>
             <button className="big" onClick={record}>Save result</button>
           </div>
         )}
@@ -506,6 +537,7 @@ export default function App() {
         {tab === "me" && (user ? <Me user={user} profile={mine} onRefresh={refresh} /> : <Auth />)}
         {tab === "admin" && isAdmin && <Admin user={user} profiles={profiles} players={players} T={T} />}
       </main>
+      {!loginScreen && <Credit />}
       <nav className="bar" aria-label="Main">
         {tabs.map(([k, l, ic]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => { setTab(k); window.scrollTo({ top: 0 }); }} aria-current={tab === k ? "page" : undefined}><Ic n={ic} /><span>{l}</span></button>)}
       </nav>
